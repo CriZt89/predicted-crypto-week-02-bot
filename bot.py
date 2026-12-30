@@ -7,7 +7,7 @@ sell holdings whose momentum turned negative. Orders tagged mf1.<commit8>.<n>.
 State (counter, commit) in ~/.predicted-crypto-week02-state.json; the agent
 key lives in ~/.predicted-crypto-week02.json (mode 600, never committed).
 """
-import argparse, http.client as http_client, json, os, re, sys, time, urllib.request
+import argparse, http.client as http_client, json, os, re, subprocess, sys, time, urllib.request
 
 API = "https://api.predicted.gg"
 ASSETS = [("btc", "BTC-USD"), ("eth", "ETH-USD"), ("sol", "SOL-USD")]
@@ -32,7 +32,26 @@ def salvage_points(raw):
     return [{"at": at.decode(), "price": price.decode()}
             for at, price in _POINT.findall(raw)]
 
+def _curl_get(path):
+    """Public GET via curl: urllib chunked reads of the 34KB prices
+    body truncate almost every time, curl completes reliably."""
+    out = subprocess.run(
+        ["curl", "-s", "--fail", "--max-time", "30", API + path],
+        capture_output=True, timeout=40)
+    if out.returncode != 0:
+        raise ConnectionResetError("curl exit %d" % out.returncode)
+    return json.loads(out.stdout or b"{}")
+
 def http(method, path, key=None, body=None):
+    if method == "GET" and not key:
+        for attempt in range(5):
+            try:
+                return _curl_get(path)
+            except (ConnectionResetError, subprocess.TimeoutExpired,
+                    json.JSONDecodeError):
+                if attempt == 4:
+                    break  # fall through to urllib + salvage below
+                time.sleep(2 * (attempt + 1))
     req = urllib.request.Request(API + path, method=method)
     # No gzip: a truncated gzip body cannot be salvaged, plain JSON can.
     if key:
@@ -49,11 +68,13 @@ def http(method, path, key=None, body=None):
                 return json.loads(r.read() or b"{}")
         except http_client.IncompleteRead as e:
             # Tail-truncated body: salvage complete price points rather
-            # than retrying a flaky 34KB response. Needs >=25 points
-            # for momentum; keep the freshest 200 we received.
+            # than retrying a flaky 34KB response, but only when nearly
+            # the whole ~722-point series arrived; an early truncation
+            # leaves the "latest" price days stale and scores swing.
             points = salvage_points(e.partial)
-            if len(points) >= 25:
-                return {"points": points[-200:], "partial": True}
+            if len(points) >= 700:
+                return {"points": points[-200:], "partial": True,
+                        "salvaged": len(points)}
             if attempt == 4:
                 raise
             time.sleep(2 * (attempt + 1))
@@ -73,7 +94,10 @@ def momentum(points):
     if len(prices) < 25 or prices[-25] <= 0:
         return None
     day = prices[-1] / prices[-25] - 1.0
-    week = prices[-1] / prices[0] - 1.0 if prices[0] > 0 else 0.0
+    # Fixed 7d lookback so full (722) and salvaged (truncated) series
+    # score the same window instead of shifting with series length.
+    base = prices[-169] if len(prices) >= 169 else prices[0]
+    week = prices[-1] / base - 1.0 if base > 0 else 0.0
     return day + 0.25 * week
 
 def decide(scores, held):
@@ -126,7 +150,7 @@ def run(flat=False, dry_run=False):
     scores, last_price = {}, {}
     for slug, symbol in ASSETS:
         data = http("GET", "/v1/assets/crypto/%s/prices" % slug)
-        points = data.get("points", [])
+        points = data.get("points", [])[-200:]
         scores[symbol] = momentum(points)
         if points:
             last_price[symbol] = float(points[-1]["price"])

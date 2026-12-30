@@ -54,10 +54,10 @@ finally:
 # salvage: tail-truncated prices body keeps complete points only
 _full = _json.dumps({"as_of": "x", "points": [
     {"at": "2026-12-30T%02d:00:00Z" % (i % 24), "price": str(100 + i)}
-    for i in range(60)]}).encode()
+    for i in range(722)]}).encode()
 _cut = _full[:-40]  # last point(s) + closing brackets lost
 _salvaged = bot.salvage_points(_cut)
-assert 25 <= len(_salvaged) < 60, len(_salvaged)
+assert 700 <= len(_salvaged) < 722, len(_salvaged)
 assert _salvaged[-1]["price"] == str(100 + len(_salvaged) - 1), _salvaged[-1]
 assert bot.salvage_points(b"") == []
 assert bot.salvage_points(b'{"points":[{"at":"2026') == []
@@ -69,11 +69,26 @@ def _fake_truncated(req, data=None, timeout=None):
     raise _hc.IncompleteRead(_cut)
 bot.urllib.request.urlopen = _fake_truncated
 bot.time.sleep = lambda s: None
+_orig_curl2 = bot._curl_get
+bot._curl_get = lambda path: (_ for _ in ()).throw(ConnectionResetError())
 try:
     _out = bot.http("GET", "/v1/assets/crypto/btc/prices")
-    assert _out["partial"] is True and len(_out["points"]) == len(_salvaged)
+    assert _out["partial"] is True and len(_out["points"]) == 200
+    assert _out["salvaged"] == len(_salvaged)
     assert _calls2["n"] == 1, _calls2
     assert bot.momentum(_out["points"]) is not None
 finally:
     bot.urllib.request.urlopen, bot.time.sleep = _orig_urlopen, _orig_sleep
+    bot._curl_get = _orig_curl2
+# public GET goes through curl, authed GET does not
+_orig_curl = bot._curl_get
+bot._curl_get = lambda path: {"via": "curl", "path": path}
+try:
+    assert bot.http("GET", "/v1/assets/crypto/btc/prices")["via"] == "curl"
+finally:
+    bot._curl_get = _orig_curl
+
+# momentum window stable: extra old points must not change the score
+_long = [50.0] * 500 + [100.0] * 175 + [110.0] * 25
+assert bot.momentum(pts(_long)) == bot.momentum(pts(_long[-200:]))
 print("all tests passed")
