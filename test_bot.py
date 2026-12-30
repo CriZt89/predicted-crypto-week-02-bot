@@ -51,4 +51,29 @@ try:
     assert _calls["n"] == 2, _calls
 finally:
     bot.urllib.request.urlopen, bot.time.sleep = _orig_urlopen, _orig_sleep
+# salvage: tail-truncated prices body keeps complete points only
+_full = _json.dumps({"as_of": "x", "points": [
+    {"at": "2026-12-30T%02d:00:00Z" % (i % 24), "price": str(100 + i)}
+    for i in range(60)]}).encode()
+_cut = _full[:-40]  # last point(s) + closing brackets lost
+_salvaged = bot.salvage_points(_cut)
+assert 25 <= len(_salvaged) < 60, len(_salvaged)
+assert _salvaged[-1]["price"] == str(100 + len(_salvaged) - 1), _salvaged[-1]
+assert bot.salvage_points(b"") == []
+assert bot.salvage_points(b'{"points":[{"at":"2026') == []
+
+# http: IncompleteRead with enough partial points -> salvaged, no retry
+_calls2 = {"n": 0}
+def _fake_truncated(req, data=None, timeout=None):
+    _calls2["n"] += 1
+    raise _hc.IncompleteRead(_cut)
+bot.urllib.request.urlopen = _fake_truncated
+bot.time.sleep = lambda s: None
+try:
+    _out = bot.http("GET", "/v1/assets/crypto/btc/prices")
+    assert _out["partial"] is True and len(_out["points"]) == len(_salvaged)
+    assert _calls2["n"] == 1, _calls2
+    assert bot.momentum(_out["points"]) is not None
+finally:
+    bot.urllib.request.urlopen, bot.time.sleep = _orig_urlopen, _orig_sleep
 print("all tests passed")

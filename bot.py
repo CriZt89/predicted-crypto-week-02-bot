@@ -7,7 +7,7 @@ sell holdings whose momentum turned negative. Orders tagged mf1.<commit8>.<n>.
 State (counter, commit) in ~/.predicted-crypto-week02-state.json; the agent
 key lives in ~/.predicted-crypto-week02.json (mode 600, never committed).
 """
-import argparse, http.client as http_client, json, os, sys, time, urllib.request
+import argparse, http.client as http_client, json, os, re, sys, time, urllib.request
 
 API = "https://api.predicted.gg"
 ASSETS = [("btc", "BTC-USD"), ("eth", "ETH-USD"), ("sol", "SOL-USD")]
@@ -15,8 +15,26 @@ KEY_FILE = os.path.expanduser("~/.predicted-crypto-week02.json")
 STATE_FILE = os.path.expanduser("~/.predicted-crypto-week02-state.json")
 MAX_WEIGHT = 0.20
 
+_POINT = re.compile(
+    rb'\{"at"\s*:\s*"([^"]+)"\s*,\s*"price"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?\s*\}')
+
+def salvage_points(raw):
+    """Complete price points from a tail-truncated prices response.
+
+    The prices endpoint ignores limit params and returns ~720 hourly
+    points (34KB); predicted.gg often drops the connection mid-body.
+    Every fully received {"at","price"} object is still valid, and
+    momentum only needs the last ~200, so a truncated tail (latest
+    point possibly missing) beats failing the whole run.
+    """
+    if not raw:
+        return []
+    return [{"at": at.decode(), "price": price.decode()}
+            for at, price in _POINT.findall(raw)]
+
 def http(method, path, key=None, body=None):
     req = urllib.request.Request(API + path, method=method)
+    # No gzip: a truncated gzip body cannot be salvaged, plain JSON can.
     if key:
         req.add_header("Authorization", "Bearer " + key)
     data = None
@@ -29,7 +47,17 @@ def http(method, path, key=None, body=None):
         try:
             with urllib.request.urlopen(req, data=data, timeout=30) as r:
                 return json.loads(r.read() or b"{}")
-        except (http_client.RemoteDisconnected, http_client.IncompleteRead,
+        except http_client.IncompleteRead as e:
+            # Tail-truncated body: salvage complete price points rather
+            # than retrying a flaky 34KB response. Needs >=25 points
+            # for momentum; keep the freshest 200 we received.
+            points = salvage_points(e.partial)
+            if len(points) >= 25:
+                return {"points": points[-200:], "partial": True}
+            if attempt == 4:
+                raise
+            time.sleep(2 * (attempt + 1))
+        except (http_client.RemoteDisconnected,
                 ConnectionResetError, TimeoutError):
             if attempt == 4:
                 raise
@@ -82,7 +110,7 @@ def next_tag(state):
     state["n"] = int(state.get("n", 0)) + 1
     return "mf1.%s.%d" % (state["commit8"], state["n"])
 
-def run(flat=False):
+def run(flat=False, dry_run=False):
     cred = load_key()
     key = cred["api_key"]
     with open(STATE_FILE) as f:
@@ -109,6 +137,9 @@ def run(flat=False):
     print("equity %.2f held %s scores %s" % (equity, held, scores))
     values = {s: qty * last_price.get(s, 0.0) for s, qty in held.items()}
     print("risk", risk_report(equity, values, scores))
+    if dry_run:
+        print("dry-run: would sell %s buy %s, no orders sent" % (sells, buys))
+        return
     for symbol in sells:
         tag = next_tag(state)
         out = http("POST", "/v1/orders", key, {
@@ -131,10 +162,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--flat", action="store_true", help="close every position")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="read account/prices, print decisions, send no orders")
     args = ap.parse_args()
     if args.status:
         cred = load_key()
         print(http("GET", "/v1/account", cred["api_key"]))
         print(http("GET", "/v1/positions", cred["api_key"]))
     else:
-        run(flat=args.flat)
+        run(flat=args.flat, dry_run=args.dry_run)
