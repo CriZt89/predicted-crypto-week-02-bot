@@ -55,6 +55,28 @@ def decide(scores, held):
     sells = [s for s in held if scores.get(s) is not None and scores[s] < -0.002]
     return buys, sells
 
+def risk_report(equity, values, scores):
+    """Exposure summary: invested fraction, concentration, stale holdings.
+
+    values maps symbol -> current notional held. Flags any single name
+    above MAX_WEIGHT of equity and any holding whose momentum score has
+    turned negative, so a run log shows risk before orders go out.
+    """
+    invested = sum(max(v, 0.0) for v in values.values())
+    exposure = invested / equity if equity > 0 else 0.0
+    weights = {s: (v / equity if equity > 0 else 0.0)
+               for s, v in values.items()}
+    overweight = sorted(s for s, w in weights.items() if w > MAX_WEIGHT + 0.02)
+    stale = sorted(s for s in values
+                   if scores.get(s) is not None and scores[s] < -0.002)
+    return {
+        "exposure": round(exposure, 4),
+        "cash_buffer": round(max(1.0 - exposure, 0.0), 4),
+        "max_weight": round(max(weights.values(), default=0.0), 4),
+        "overweight": overweight,
+        "stale": stale,
+    }
+
 def next_tag(state):
     state["n"] = int(state.get("n", 0)) + 1
     return "mf1.%s.%d" % (state["commit8"], state["n"])
@@ -72,15 +94,20 @@ def run(flat=False):
         qty = float(p.get("qty") or 0)
         if qty > 0:
             held[p["symbol"]] = qty
-    scores = {}
+    scores, last_price = {}, {}
     for slug, symbol in ASSETS:
         data = http("GET", "/v1/assets/crypto/%s/prices" % slug)
-        scores[symbol] = momentum(data.get("points", []))
+        points = data.get("points", [])
+        scores[symbol] = momentum(points)
+        if points:
+            last_price[symbol] = float(points[-1]["price"])
     if flat:
         buys, sells = [], list(held)
     else:
         buys, sells = decide(scores, held)
     print("equity %.2f held %s scores %s" % (equity, held, scores))
+    values = {s: qty * last_price.get(s, 0.0) for s, qty in held.items()}
+    print("risk", risk_report(equity, values, scores))
     for symbol in sells:
         tag = next_tag(state)
         out = http("POST", "/v1/orders", key, {

@@ -20,4 +20,15 @@ assert sells == ["ETH-USD"], sells
 state = {"commit8": "abcd1234", "n": 0}
 assert bot.next_tag(state) == "mf1.abcd1234.1"
 assert bot.next_tag(state) == "mf1.abcd1234.2"
+# risk report: exposure, concentration flag, stale holding flag
+risk = bot.risk_report(100000.0,
+                       {"BTC-USD": 20000.0, "ETH-USD": 30000.0},
+                       {"BTC-USD": 0.04, "ETH-USD": -0.01})
+assert risk["exposure"] == 0.5, risk
+assert risk["cash_buffer"] == 0.5, risk
+assert risk["max_weight"] == 0.3, risk
+assert risk["overweight"] == ["ETH-USD"], risk
+assert risk["stale"] == ["ETH-USD"], risk
+empty = bot.risk_report(100000.0, {}, {})
+assert empty["exposure"] == 0.0 and empty["overweight"] == [], empty
 print("all tests passed")
