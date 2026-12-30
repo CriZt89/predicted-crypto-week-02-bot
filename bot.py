@@ -29,7 +29,8 @@ def http(method, path, key=None, body=None):
         try:
             with urllib.request.urlopen(req, data=data, timeout=30) as r:
                 return json.loads(r.read() or b"{}")
-        except (http_client.RemoteDisconnected, ConnectionResetError, TimeoutError):
+        except (http_client.RemoteDisconnected, http_client.IncompleteRead,
+                ConnectionResetError, TimeoutError):
             if attempt == 4:
                 raise
             time.sleep(2 * (attempt + 1))
