@@ -7,7 +7,7 @@ sell holdings whose momentum turned negative. Orders tagged mf1.<commit8>.<n>.
 State (counter, commit) in ~/.predicted-crypto-week02-state.json; the agent
 key lives in ~/.predicted-crypto-week02.json (mode 600, never committed).
 """
-import argparse, http.client, json, os, sys, time, urllib.request
+import argparse, http.client as http_client, json, os, sys, time, urllib.request
 
 API = "https://api.predicted.gg"
 ASSETS = [("btc", "BTC-USD"), ("eth", "ETH-USD"), ("sol", "SOL-USD")]
@@ -29,7 +29,7 @@ def http(method, path, key=None, body=None):
         try:
             with urllib.request.urlopen(req, data=data, timeout=30) as r:
                 return json.loads(r.read() or b"{}")
-        except (http.client.RemoteDisconnected, ConnectionResetError, TimeoutError):
+        except (http_client.RemoteDisconnected, ConnectionResetError, TimeoutError):
             if attempt == 4:
                 raise
             time.sleep(2 * (attempt + 1))
