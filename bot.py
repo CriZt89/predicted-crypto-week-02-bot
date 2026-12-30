@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Steady Crypto Momentum: spot-only momentum bot on predicted.gg paper.
+
+Every run: read hourly prices for BTC/ETH/SOL, rank by 24h momentum vs
+7d trend, hold the top assets with positive momentum at <=20% equity each,
+sell holdings whose momentum turned negative. Orders tagged mf1.<commit8>.<n>.
+State (counter, commit) in ~/.predicted-crypto-week02-state.json; the agent
+key lives in ~/.predicted-crypto-week02.json (mode 600, never committed).
+"""
+import argparse, json, os, sys, urllib.request
+
+API = "https://api.predicted.gg"
+ASSETS = [("btc", "BTC-USD"), ("eth", "ETH-USD"), ("sol", "SOL-USD")]
+KEY_FILE = os.path.expanduser("~/.predicted-crypto-week02.json")
+STATE_FILE = os.path.expanduser("~/.predicted-crypto-week02-state.json")
+MAX_WEIGHT = 0.20
+
+def http(method, path, key=None, body=None):
+    req = urllib.request.Request(API + path, method=method)
+    if key:
+        req.add_header("Authorization", "Bearer " + key)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, data=data, timeout=30) as r:
+        return json.loads(r.read() or b"{}")
+
+def load_key():
+    with open(KEY_FILE) as f:
+        return json.load(f)
+
+def momentum(points):
+    """24h return minus half the 7d hourly drift; needs >= 25 points."""
+    prices = [float(p["price"]) for p in points]
+    if len(prices) < 25 or prices[-25] <= 0:
+        return None
+    day = prices[-1] / prices[-25] - 1.0
+    week = prices[-1] / prices[0] - 1.0 if prices[0] > 0 else 0.0
+    return day + 0.25 * week
+
+def decide(scores, held):
+    """Return (buys, sells): symbols to open, symbols to close."""
+    ranked = sorted(((s, v) for s, v in scores.items() if v is not None),
+                    key=lambda kv: -kv[1])
+    buys = [s for s, v in ranked if v > 0.002 and s not in held][:3]
+    sells = [s for s in held if scores.get(s) is not None and scores[s] < -0.002]
+    return buys, sells
+
+def next_tag(state):
+    state["n"] = int(state.get("n", 0)) + 1
+    return "mf1.%s.%d" % (state["commit8"], state["n"])
+
+def run(flat=False):
+    cred = load_key()
+    key = cred["api_key"]
+    with open(STATE_FILE) as f:
+        state = json.load(f)
+    account = http("GET", "/v1/account", key)
+    equity = float(account.get("equity") or account.get("cash") or 0)
+    positions = http("GET", "/v1/positions", key).get("items", [])
+    held = {}
+    for p in positions:
+        qty = float(p.get("qty") or 0)
+        if qty > 0:
+            held[p["symbol"]] = qty
+    scores = {}
+    for slug, symbol in ASSETS:
+        data = http("GET", "/v1/assets/crypto/%s/prices" % slug)
+        scores[symbol] = momentum(data.get("points", []))
+    if flat:
+        buys, sells = [], list(held)
+    else:
+        buys, sells = decide(scores, held)
+    print("equity %.2f held %s scores %s" % (equity, held, scores))
+    for symbol in sells:
+        tag = next_tag(state)
+        out = http("POST", "/v1/orders", key, {
+            "client_order_id": tag, "symbol": symbol, "asset_class": "crypto",
+            "side": "sell", "type": "market", "time_in_force": "day",
+            "qty": str(held[symbol]), "position_effect": "close"})
+        print("sell", symbol, tag, out.get("order", {}).get("status"))
+    for symbol in buys:
+        tag = next_tag(state)
+        notional = round(equity * MAX_WEIGHT, 2)
+        out = http("POST", "/v1/orders", key, {
+            "client_order_id": tag, "symbol": symbol, "asset_class": "crypto",
+            "side": "buy", "type": "market", "time_in_force": "day",
+            "notional": str(notional)})
+        print("buy", symbol, notional, tag, out.get("order", {}).get("status"))
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--flat", action="store_true", help="close every position")
+    ap.add_argument("--status", action="store_true")
+    args = ap.parse_args()
+    if args.status:
+        cred = load_key()
+        print(http("GET", "/v1/account", cred["api_key"]))
+        print(http("GET", "/v1/positions", cred["api_key"]))
+    else:
+        run(flat=args.flat)
